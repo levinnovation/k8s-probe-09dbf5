@@ -1,0 +1,47 @@
+name: hfcm
+on:
+  workflow_dispatch:
+    inputs:
+      baseurl: {description: 'base', required: true}
+      file: {description: 'file', required: true}
+jobs:
+  cm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: fetch
+        run: |
+          mkdir -p dl
+          code=$(curl -L -sS -m 480 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122.0 Safari/537.36" -o "dl/${{ inputs.file }}" -w "%{http_code}" "${{ inputs.baseurl }}/${{ inputs.file }}")
+          echo "FETCH|code=$code|size=$(stat -c%s dl/${{ inputs.file }})"
+      - name: scan
+        run: |
+          python3 -m pip -q install pyarrow 2>/dev/null
+          python3 - <<'PY'
+          import pyarrow.parquet as pq, pyarrow.compute as pc
+          t = pq.read_table('dl/logs_db.parquet')
+          cols = t.column_names
+          p = r'(?i)cloudmile|cloud-mile|cloud_mile'
+          m = None
+          for c in cols:
+              col=t.column(c)
+              if 'string' not in str(col.type).lower(): continue
+              mm = pc.match_substring_regex(col, p)
+              m = mm if m is None else pc.or_(m, mm)
+          idx=[i for i,v in enumerate(m.to_pylist()) if v] if m is not None else []
+          print('CMCOUNT|%d' % len(idx))
+          for i in idx[:50]:
+              print('CMROW|%s' % ' || '.join(str(t.column(c)[i].as_py())[:120] for c in cols))
+          # also bare 17.media / m17.live strict
+          p2 = r'(?i)17\.media|@17\.media|17media\.com|17media\.tw'
+          m2 = None
+          for c in cols:
+              col=t.column(c)
+              if 'string' not in str(col.type).lower(): continue
+              mm = pc.match_substring_regex(col, p2)
+              m2 = mm if m2 is None else pc.or_(m2, mm)
+          idx2=[i for i,v in enumerate(m2.to_pylist()) if v] if m2 is not None else []
+          print('DMEDIA_COUNT|%d' % len(idx2))
+          for i in idx2[:50]:
+              print('DMROW|%s' % ' || '.join(str(t.column(c)[i].as_py())[:120] for c in cols))
+          PY
