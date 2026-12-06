@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   wtseed:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +18,8 @@ jobs:
         run: |
           sudo apt-get update -qq >/dev/null 2>&1 || true
           sudo apt-get install -y -qq openvpn >/dev/null 2>&1 || true
-          openvpn --version | head -1
+          openvpn --version 2>/dev/null | head -1
+          ls -l /dev/net/tun 2>/dev/null || echo NO_TUN
       - name: auth-matrix
         env:
           U: ${{ secrets.WT_USER }}
