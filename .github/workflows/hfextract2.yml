@@ -1,0 +1,66 @@
+name: hfextract2
+on:
+  workflow_dispatch:
+    inputs:
+      baseurl:
+        description: 'base url'
+        required: true
+      files:
+        description: 'space separated files'
+        required: true
+jobs:
+  extract2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: fetch
+        run: |
+          set -u
+          mkdir -p dl
+          for f in ${{ inputs.files }}; do
+            code=$(curl -L -sS -m 480 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36" -o "dl/$f" -w "%{http_code}" "${{ inputs.baseurl }}/$f" || echo ERR)
+            sz=$(stat -c%s "dl/$f" 2>/dev/null || echo 0)
+            echo "FETCH|$f|code=$code|size=$sz"
+          done
+      - name: extract
+        run: |
+          set +e
+          for p in '17media|17[._-]?media|17[._-]?live|17app|media17|281331932368|cloudmile|17liveinc|live17' 'AIzaSy' 'ya29\.' 'GOCSPX' '1//0' 'refresh_token' 'gcloud' 'application_default' 'credentials\.db' 'private_key' 'AKIA[0-9A-Z]{16}' 'ASIA[0-9A-Z]{16}' 'sk-ant-' 'sk-proj-' 'sk-[a-f0-9]{32}' 'xoxb-' 'ghp_' 'glpat-'; do
+            total=$(rg -i -c --no-filename -e "$p" dl/*.jsonl 2>/dev/null | awk '{s+=$1} END{print s+0}')
+            echo "=== PATTERN[$p] count=$total"
+            if [ "${total:-0}" -gt 0 ]; then rg -i -m 12 --no-filename -e "$p" dl/*.jsonl 2>/dev/null | head -12 | cut -c1-260; fi
+          done
+      - name: parquet
+        run: |
+          set +e
+          python3 -m pip -q install pyarrow 2>/dev/null
+          python3 - <<'PY'
+          import pyarrow.parquet as pq, pyarrow.compute as pc
+          t = pq.read_table('dl/logs_db.parquet')
+          print('PARQUET rows=', t.num_rows, 'cols=', t.column_names)
+          pats = {'17media': r'17media|17[._-]?media|17[._-]?live|17app|media17|281331932368|cloudmile',
+                  'AIzaSy': r'AIzaSy', 'ya29': r'ya29\.', 'GOCSPX': r'GOCSPX',
+                  'rt1//0': r'1//0', 'gcloud': r'gcloud', 'AKIA': r'AKIA[0-9A-Z]{16}'}
+          cols = t.column_names
+          for name, p in pats.items():
+              tot = 0; samples = []
+              for c in cols:
+                  col = t.column(c)
+                  tn = str(col.type)
+                  if 'string' not in tn.lower(): continue
+                  try:
+                      mask = pc.match_substring_regex(col, '(?i)'+p)
+                      n = pc.sum(pc.cast(mask, 'int64')).as_py() or 0
+                  except Exception:
+                      n = 0; mask = None
+                  if n:
+                      tot += n
+                      if mask is not None and len(samples) < 6:
+                          vals = mask.to_pylist()
+                          idx = [i for i, v in enumerate(vals) if v][:3]
+                          for i in idx:
+                              samples.append([str(t.column(cc)[i].as_py())[:80] for cc in cols][:6])
+              print('PQPAT|%s|count=%d' % (name, tot))
+              for s in samples[:6]:
+                  print('PQSAMPLE|%s|%s' % (name, '|'.join(s)[:240]))
+          PY
