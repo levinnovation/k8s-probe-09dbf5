@@ -1,0 +1,48 @@
+name: httpprobe
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'JSON array of {label,method,url,body,headers,timeout}'
+        required: true
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: run
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          python3 - <<'PROBEPY'
+          import json, os, ssl, sys, time, hashlib, urllib.request, urllib.error
+          targets = json.loads(os.environ['TARGETS'])
+          print('EGRESS_CHECK', end=' ')
+          try:
+              print(urllib.request.urlopen('https://api.ipify.org', timeout=8).read().decode()[:40])
+          except Exception as e:
+              print('ERR', e)
+          ctx = ssl._create_unverified_context()
+          for t in targets:
+              label = t.get('label','x'); method = t.get('method','GET'); url = t.get('url')
+              body = t.get('body'); headers = t.get('headers') or {}
+              to = t.get('timeout', 10)
+              t0 = time.time()
+              try:
+                  req = urllib.request.Request(url, data=(body.encode() if isinstance(body,str) else body), method=method)
+                  for k,v in headers.items(): req.add_header(k,v)
+                  req.add_header('User-Agent','Mozilla/5.0 (Windows NT 10.0; Win64; x64) probe/1.0')
+                  r = urllib.request.urlopen(req, timeout=to, context=ctx)
+                  code = r.status; hdrs = dict(r.headers); raw = r.read(65536)
+              except urllib.error.HTTPError as e:
+                  code = e.code; hdrs = dict(e.headers or {}); raw = e.read(65536)
+              except Exception as e:
+                  code = -1; hdrs = {}; raw = ('ERR:'+repr(e)[:200]).encode()
+              dt = round(time.time()-t0, 2)
+              print(f"RESULT {label} code={code} dt={dt} size={len(raw)} sha={hashlib.sha256(raw).hexdigest()[:12]}")
+              print('  hdr:', {k:v for k,v in list(hdrs.items())[:6]})
+              print('  body:', raw[:600].decode('utf-8','replace').replace('\n',' ')[:600])
+          print('DONE')
+          PROBEPY
