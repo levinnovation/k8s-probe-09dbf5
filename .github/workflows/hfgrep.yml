@@ -1,0 +1,37 @@
+name: hfgrep
+on:
+  workflow_dispatch:
+    inputs:
+      baseurl:
+        description: 'base url'
+        required: true
+      files:
+        description: 'space separated files'
+        required: true
+jobs:
+  hfgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: fetch
+        run: |
+          set -u
+          mkdir -p dl
+          for f in ${{ inputs.files }}; do
+            code=$(curl -L -sS -m 480 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36" -o "dl/$f" -w "%{http_code}" "${{ inputs.baseurl }}/$f" || echo ERR)
+            sz=$(stat -c%s "dl/$f" 2>/dev/null || echo 0)
+            echo "FETCH|$f|code=$code|size=$sz"
+          done
+      - name: grep
+        run: |
+          set +e
+          PAT='17media|17[._-]?live|17app|media17|281331932368|17LIVE|@17\.media'
+          for f in dl/*.jsonl; do
+            [ -f "$f" ] || continue
+            echo "FILE|$f|bytes=$(stat -c%s "$f")|lines=$(wc -l < "$f")"
+            echo "HITS17|$f|$(grep -icE "$PAT" "$f")"
+            grep -iE "$PAT" "$f" | head -40
+          done
+          for p in gcloud application_default service_account private_key refresh_token AIzaSy ya29 GOCSPX credentials.db; do
+            echo "PAT|$p|$(cat dl/*.jsonl 2>/dev/null | grep -ic "$p")"
+          done
