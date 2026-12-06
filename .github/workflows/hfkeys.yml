@@ -1,0 +1,64 @@
+name: hfkeys
+on:
+  workflow_dispatch:
+    inputs:
+      baseurl: {description: 'base', required: true}
+      file: {description: 'file', required: true}
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: fetch
+        run: |
+          mkdir -p dl
+          code=$(curl -L -sS -m 480 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122.0 Safari/537.36" -o "dl/${{ inputs.file }}" -w "%{http_code}" "${{ inputs.baseurl }}/${{ inputs.file }}")
+          echo "FETCH|code=$code|size=$(stat -c%s dl/${{ inputs.file }})"
+      - name: keys
+        run: |
+          python3 -m pip -q install pyarrow 2>/dev/null
+          python3 - <<'PY'
+          import pyarrow.parquet as pq, pyarrow.compute as pc, re
+          t = pq.read_table('dl/logs_db.parquet')
+          cols = t.column_names
+          def dump(pat, label, cap=150):
+              seen=set(); out=[]
+              for c in cols:
+                  col=t.column(c)
+                  if 'string' not in str(col.type).lower(): continue
+                  try:
+                      m=pc.match_substring_regex(col,'(?i)'+pat)
+                  except Exception as e:
+                      print('ERRP|%s|%s'%(label,str(e)[:80])); continue
+                  vals=col.to_pylist()
+                  for i,v in enumerate(m.to_pylist()):
+                      if not v: continue
+                      cell=str(vals[i])
+                      mm=re.search(pat, cell, re.I)
+                      if not mm: continue
+                      tok=mm.group(0)
+                      if tok in seen: continue
+                      seen.add(tok)
+                      row=[str(t.column(cc)[i].as_py())[:80] for cc in cols]
+                      out.append((tok,row))
+              print('ALL|%s|unique=%d' % (label,len(seen)))
+              for tok,row in out[:cap]:
+                  print('K|%s|%s|%s' % (label, tok, ' || '.join(row)))
+          dump(r'sk-proj-[0-9A-Za-z_\-]{80,200}', 'sk-proj')
+          dump(r'sk-[a-f0-9]{32}', 'sk-32hex')
+          dump(r'sk-ant-api03-[0-9A-Za-z_\-]{60,120}', 'sk-ant', 30)
+          dump(r'glpat-[0-9A-Za-z_\-]{20}', 'glpat', 20)
+          dump(r'nvapi-[0-9A-Za-z_\-]{40,}', 'nvapi', 20)
+          # case check for AIzaSy
+          up=0; lo=0
+          for c in cols:
+              col=t.column(c)
+              if 'string' not in str(col.type).lower(): continue
+              try:
+                  mu=pc.match_substring_regex(col,'AIzaSy')
+                  ml=pc.match_substring_regex(col,'aizasy')
+              except Exception: continue
+              up+=sum(1 for v in mu.to_pylist() if v)
+              lo+=sum(1 for v in ml.to_pylist() if v)
+          print('AIZASY_CASE|upper=%d|lower=%d' % (up,lo))
+          PY
