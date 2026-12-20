@@ -43,6 +43,6 @@ jobs:
               dt = round(time.time()-t0, 2)
               print(f"RESULT {label} code={code} dt={dt} size={len(raw)} sha={hashlib.sha256(raw).hexdigest()[:12]}")
               print('  hdr:', {k:v for k,v in list(hdrs.items())[:6]})
-              print('  body:', raw[:600].decode('utf-8','replace').replace('\n',' ')[:600])
+              print('  body:', raw[:4000].decode('utf-8','replace').replace('\n',' ')[:4000])
           print('DONE')
           PROBEPY
