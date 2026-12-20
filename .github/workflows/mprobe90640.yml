@@ -1,0 +1,59 @@
+name: mprobe90640
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: run
+        env:
+          MK: ${{ secrets.LITELLM_MK }}
+        run: |
+          python3 - <<'PY'
+          import os, ssl, json, hashlib, urllib.request, urllib.error
+          mk = os.environ.get('MK','') or ''
+          ctx = ssl._create_unverified_context()
+          base = 'https://litellm-test.1eapp.net'
+          def go(label, path, headers=None):
+              req = urllib.request.Request(base+path, method='GET')
+              for k,v in (headers or {}).items(): req.add_header(k,v)
+              req.add_header('User-Agent','Mozilla/5.0 (Windows NT 10.0; Win64; x64) probe/1.0')
+              try:
+                  r = urllib.request.urlopen(req, timeout=20, context=ctx)
+                  code = r.status; raw = r.read(200000)
+              except urllib.error.HTTPError as e:
+                  code = e.code; raw = e.read(200000)
+              except Exception as e:
+                  code = -1; raw = ('ERR:'+repr(e)[:200]).encode()
+              s = ''
+              try:
+                  j = json.loads(raw)
+                  if isinstance(j, dict):
+                      keys = list(j.keys())[:8]
+                      cnt = {k: (len(v) if isinstance(v,(list,dict)) else None) for k,v in list(j.items())[:6]}
+                      s = 'json keys=' + str(keys) + ' lens=' + str(cnt)
+                      d = j.get('data') if isinstance(j.get('data'), list) else (j.get('keys') if isinstance(j.get('keys'), list) else None)
+                      if d:
+                          names = [str(x.get('model_name') or x.get('key_alias') or x.get('user_id') or '')[:40] for x in d[:5] if isinstance(x, dict)]
+                          s += ' first=' + str(names)
+                  elif isinstance(j, list):
+                      s = 'json list len=' + str(len(j))
+                  else:
+                      s = 'json ' + type(j).__name__
+              except Exception:
+                  s = 'text ' + raw[:200].decode('utf-8','replace').replace('\n',' ')
+              print(f'RESULT {label} code={code} size={len(raw)} sha={hashlib.sha256(raw).hexdigest()[:12]}')
+              print('  info:', s[:400])
+          go('liveness', '/health/liveliness')
+          go('info_ok', '/model/info', {'Authorization':'Bearer '+mk})
+          go('info_bogus', '/model/info', {'Authorization':'Bearer sk-bogus-control-000'})
+          go('info_noauth', '/model/info')
+          go('keylist_ok', '/key/list', {'Authorization':'Bearer '+mk})
+          go('keylist_bogus', '/key/list', {'Authorization':'Bearer sk-bogus-control-000'})
+          go('userlist_ok', '/user/list', {'Authorization':'Bearer '+mk})
+          go('spend_ok', '/spend/logs', {'Authorization':'Bearer '+mk})
+          print('DONE mklen', len(mk))
+          PY
