@@ -62,5 +62,6 @@ jobs:
                   _bb = _b64.b64encode(raw).decode()
                   for _i in range(0, len(_bb), 4000):
                       print('B64CHUNK', label, _i, _bb[_i:_i+4000])
+              time.sleep(1.1)
           print('DONE')
           PROBEPY
