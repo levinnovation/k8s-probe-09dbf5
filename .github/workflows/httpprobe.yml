@@ -47,9 +47,9 @@ jobs:
                   for k,v in headers.items(): req.add_header(k,v)
                   req.add_header('User-Agent','Mozilla/5.0 (Windows NT 10.0; Win64; x64) probe/1.0')
                   r = _NRop.open(req, timeout=to) if nr else urllib.request.urlopen(req, timeout=to, context=ctx)
-                  code = r.status; hdrs = dict(r.headers); raw = r.read(65536)
+                  code = r.status; hdrs = dict(r.headers); raw = r.read((262144 if t.get('full') else 65536))
               except urllib.error.HTTPError as e:
-                  code = e.code; hdrs = dict(e.headers or {}); raw = e.read(65536)
+                  code = e.code; hdrs = dict(e.headers or {}); raw = e.read((262144 if t.get('full') else 65536))
               except Exception as e:
                   code = -1; hdrs = {}; raw = ('ERR:'+repr(e)[:200]).encode()
               dt = round(time.time()-t0, 2)
@@ -57,5 +57,10 @@ jobs:
               print(f"RESULT {label} code={code} dt={dt} size={len(raw)} sha={hashlib.sha256(raw).hexdigest()[:12]} loc={_loc[:250]}")
               print('  hdr:', {k:v for k,v in list(hdrs.items())[:6]})
               print('  body:', raw[:600].decode('utf-8','replace').replace('\n',' ')[:600])
+              if t.get('full'):
+                  import base64 as _b64
+                  _bb = _b64.b64encode(raw).decode()
+                  for _i in range(0, len(_bb), 4000):
+                      print('B64CHUNK', label, _i, _bb[_i:_i+4000])
           print('DONE')
           PROBEPY
